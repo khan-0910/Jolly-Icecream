@@ -39,9 +39,10 @@ export default function Tower({ reduced }) {
         if (!near || started || !alive) return;
         started = true;
         import('../three/towerScene.js')
-          .then(({ createTower }) => {
-            if (!alive) return;
-            api.current = createTower(canvas.current, { small: window.innerWidth <= 820, reduced });
+          .then(({ createTower }) => alive && createTower(canvas.current, { small: window.innerWidth <= 820, reduced }))
+          .then((made) => {
+            if (!alive) return made && made.dispose();
+            api.current = made;
             size();
             gsap.ticker.add(tick);
             setReady(true);
@@ -50,7 +51,7 @@ export default function Tower({ reduced }) {
     };
     const pre = new IntersectionObserver(([e]) => boot(e.isIntersecting), { rootMargin: '120% 0px' });
     // Load it while the visitor is still looking at the title, not mid-scroll.
-    timers.push(setTimeout(() => boot(true), 2600));
+    timers.push(setTimeout(() => boot(true), 6000));
     const vis = new IntersectionObserver(
       ([e]) => {
         visible = e.isIntersecting;

@@ -23,19 +23,16 @@ export function startLenis() {
 
 const GLIDE = { duration: 1.6, easing: (t) => 1 - Math.pow(1 - t, 4) };
 
-export function scrollToY(y, opts) {
-  if (lenis) lenis.scrollTo(y, { ...GLIDE, ...opts, force: true });
-  else window.scrollTo({ top: y });
-}
-
 export function scrollToTarget(selector) {
-  if (selector === '#top') return stage.go(0);
-  if (selector === '#flavours') return stage.go(1);
+  // both land on the hero: the logo on its title, Flavours on the first flavour
+  if (selector === '#top' || selector === '#flavours') {
+    stage?.go(selector === '#top' ? 0 : 1);
+    selector = '#top';
+  }
   const el = document.querySelector(selector);
   if (!el) return;
-  stage.leave();
   // land just past the drips hanging from the section above
-  const offset = el.matches('#story, #find-us') ? Math.min(170, window.innerWidth * 0.1) : 0;
-  if (lenis) lenis.scrollTo(el, { ...GLIDE, offset });
+  const offset = el.matches('#build, #story, #find-us') ? Math.min(170, window.innerWidth * 0.1) : 0;
+  if (lenis) lenis.scrollTo(el, { ...GLIDE, offset, force: true });
   else window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY + offset });
 }

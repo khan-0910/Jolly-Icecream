@@ -1,37 +1,32 @@
 import { useEffect, useRef, useState } from 'react';
 import gsap from 'gsap';
-import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import Cone from './Cone.jsx';
+import Drip from './Drip.jsx';
 import { FLAVORS, STOPS } from '../flavors.js';
-import { dripPath, makeDrips } from '../drip.js';
-import { scrollToTarget, scrollToY, setStage } from '../lenis.js';
+import { scrollToTarget, setStage } from '../lenis.js';
 import { inkNav } from '../nav.js';
 
-gsap.registerPlugin(ScrollTrigger);
+const stageScene = import('../three/stageScene.js'); // start the download before React does anything
+stageScene.catch(() => {});
 
 const LAST = STOPS.length - 1;
-const LEAD = 0.2; // rest on the title before the first pour
-const TAIL = 0.5; // rest on the last flavour before the stage lets go
-const SPAN = LAST + LEAD + TAIL;
-const HOLD = 0.2; // share of each step spent at rest on either side
-const DRIPS = STOPS.map((_, i) => makeDrips(i + 2));
 const HEAT = ['Add chilli', 'More chilli', 'Even more', 'You were warned'];
 
-const clamp = (v) => Math.min(1, Math.max(0, v));
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 const smooth = (t) => t * t * (3 - 2 * t);
 const isTall = () => window.innerWidth / window.innerHeight < 0.9 || (window.innerWidth <= 820 && window.innerHeight > 520);
 
 export default function Stage({ reduced }) {
-  const section = useRef(null);
   const stage = useRef(null);
   const canvas = useRef(null);
   const layers = useRef([]);
   const words = useRef([]);
   const copies = useRef([]);
   const picker = useRef(null);
-  const goTo = useRef(null);
+  const ctl = useRef(null);
   const api = useRef(null);
   const [current, setCurrent] = useState(0);
+  const [thumbs, setThumbs] = useState([]);
   const [no3d, setNo3d] = useState(false);
   const [heat, setHeat] = useState(0);
   const [tall, setTall] = useState(isTall);
@@ -41,14 +36,15 @@ export default function Stage({ reduced }) {
     let w = 1;
     let h = 1;
     let fit = [];
+    let t = 0; // where the carousel is, in stops; fractions are mid-swipe
+    let v = 0;
     let target = 0;
-    let t = 0;
+    let jump = null; // { a, b, f }: straight from one stop to a far one, skipping those between
+    let held = null; // { t0, x0 }: a finger or mouse is dragging the carousel
+    let speed = 0;
     let shown = -1;
-    const inks = [];
-    let drawn = -1;
-    let pour = null; // { a, b, f }: one stop pouring straight into another, whatever lies between
-    let hold = null; // the stop to show, whatever the scroll position says
-    let travel = null; // 'in' or 'out': gliding between the stage and the rest of the page
+    let ink = '';
+    let last = '';
 
     const measure = () => {
       w = stage.current.clientWidth;
@@ -71,27 +67,29 @@ export default function Stage({ reduced }) {
       });
       fit = [w, h, tall, tops, roof];
       api.current?.resize(...fit);
-      drawn = -1;
+      last = '';
     };
 
-    // Stop a on show with stop b pouring over it; f is how far along (0..1).
-    const draw = (a, b, f) => {
+    // Stop a sliding out and stop b sliding in from side dir (1: from the right); f is how far along.
+    const draw = (a, b, f, dir) => {
+      const key = `${a}|${b}|${f.toFixed(4)}|${speed.toFixed(2)}`;
+      if (key === last) return;
+      last = key;
+      const smear = clamp(Math.abs(speed) / 4, 0, 1);
       STOPS.forEach((_, i) => {
         const layer = layers.current[i];
-        const p = i === a ? 1 : i === b ? clamp(f / 0.96) : 0;
-        const out = i === a ? f : 0;
-        layer.style.zIndex = i === b ? 2 : 1;
-        const vis = p > 0.0005 && out < 0.999;
+        const x = i === a ? -dir * f : i === b ? dir * (1 - f) : 2;
+        const vis = Math.abs(x) < 1;
         layer.style.visibility = vis ? 'visible' : 'hidden';
         if (vis) {
-          layer.style.clipPath = p >= 0.9999 ? 'none' : `path('${dripPath(w, h, smooth(p), DRIPS[i])}')`;
-          const vin = i === a ? 1 : smooth(clamp((p - 0.35) / 0.65));
-          words.current[i].style.transform = `translateY(${(1 - vin) * 24 - out * 10}vh) scale(${1 + out * 0.08})`;
+          layer.style.transform = `translate3d(${x * 100}%,0,0)`;
+          // the word travels further than its colour and stretches with speed: the whip
+          words.current[i].style.transform = `translate3d(${x * 45}vw,0,0) skewX(${-Math.sign(speed) * smear * 12}deg) scaleX(${1 + smear * 0.25})`;
         }
-        const near = i === a ? clamp(1 - f * 3.2) : i === b ? clamp(1 - (1 - f) * 3.2) : 0;
+        const near = i === a ? clamp(1 - f * 3) : i === b ? clamp(1 - (1 - f) * 3) : 0;
         const c = copies.current[i];
         c.style.opacity = near;
-        c.style.transform = `translateY(${(i === b ? 1 : -1) * (1 - near) * 28}px)`;
+        c.style.transform = `translate3d(${x * 120}px,0,0)`;
         c.style.visibility = near > 0.02 ? 'visible' : 'hidden';
       });
       const n = f < 0.5 ? a : b;
@@ -100,108 +98,125 @@ export default function Stage({ reduced }) {
         setCurrent(n);
         if (n !== LAST) setHeat(0);
       }
-      // The top of the screen floods first and the bottom last, so the menus change ink at different moments.
-      const at = (edge) => STOPS[f < edge ? a : b].ink;
-      if (inks[0] !== at(0.74)) picker.current.style.setProperty('--ink', (inks[0] = at(0.74)));
-      if (inks[1] !== at(0.3)) inkNav((inks[1] = at(0.3)));
+      if (ink !== STOPS[n].ink) {
+        ink = STOPS[n].ink;
+        inkNav(ink);
+        picker.current.style.setProperty('--ink', ink);
+      }
     };
-    const render = (dt) => {
-      const a = pour ? pour.a : Math.min(LAST - 1, Math.floor(t));
-      const b = pour ? pour.b : a + 1;
-      const f = pour ? smooth(pour.f) : t - a;
-      if (pour || t !== drawn) draw(a, b, f);
-      drawn = pour ? -1 : t;
-      if (dt) api.current?.frame(a, b, f, dt);
+    const state = () => {
+      if (jump) return [jump.a, jump.b, smooth(jump.f), jump.b > jump.a ? 1 : -1];
+      const a = Math.min(LAST - 1, Math.floor(t));
+      return [a, a + 1, t - a, 1];
     };
 
-    const read = (progress) => {
-      const u = Math.min(LAST, Math.max(0, progress * SPAN - LEAD));
-      const i = Math.floor(u);
-      target = i + clamp((u - i - HOLD) / (1 - HOLD * 2));
-      if (reduced) target = Math.round(target);
+    const go = (i) => {
+      i = clamp(Math.round(i), 0, LAST);
+      if (reduced) {
+        t = target = i;
+        jump = null;
+        return;
+      }
+      const from = jump ? jump.b : Math.round(t);
+      // next door: just slide; further: go straight there
+      if (Math.abs(i - t) <= 1 && !jump) target = i;
+      else if (i !== from) {
+        jump = { a: from, b: i, f: 0 };
+        t = target = i;
+        v = 0;
+      }
     };
-
-    measure();
-    const st = ScrollTrigger.create({
-      trigger: section.current,
-      start: 'top top',
-      end: () => `+=${section.current.offsetHeight - stage.current.offsetHeight}`,
-      onUpdate: (self) => read(self.progress),
-      onRefresh: (self) => read(self.progress)
-    });
-    read(st.progress);
-    t = target;
-    render(0);
 
     const tick = (time, ms) => {
-      const r = section.current.getBoundingClientRect();
-      if (r.bottom < 1) {
-        if (travel === 'out') travel = hold = null;
-        pour = null;
-        t = hold ?? target;
-        render(0);
+      if (stage.current.getBoundingClientRect().bottom < 1) {
+        // out of sight: skip the animation and be ready on the way back
+        jump = null;
+        t = target;
+        v = 0;
         return;
       }
       const dt = Math.min(0.05, ms / 1000);
-      const want = hold ?? target;
-      const ease = (to, snap) => {
-        t += (to - t) * (1 - Math.exp(-dt * 9));
-        if (Math.abs(to - t) < snap) t = to;
-      };
-      if (reduced) t = want;
-      else if (pour) {
-        pour.f += (dt / 1.3) * (want === pour.b ? 1 : 2);
-        if (pour.f >= 1) {
-          t = pour.b;
-          pour = null;
+      const before = jump ? jump.a + (jump.b - jump.a) * smooth(jump.f) : t;
+      if (jump) {
+        jump.f += dt / 0.95;
+        if (jump.f >= 1) jump = null;
+      } else if (!held) {
+        // a critically damped spring: quick off the mark, settles without a wobble
+        v += ((target - t) * 70 - v * 16.7) * dt;
+        t += v * dt;
+        if (Math.abs(target - t) < 0.0005 && Math.abs(v) < 0.01) {
+          t = target;
+          v = 0;
         }
-      } else if (hold !== null ? t === Math.round(t) && t !== hold : Math.abs(want - t) > 1.5) {
-        const a = Math.round(t);
-        if (t === a) pour = { a, b: Math.round(want), f: 0 };
-        else ease(a, 0.02);
-      } else if (Math.abs(want - t) < 1 || hold === null) ease(want, 0.0004);
-      else ease(Math.round(t), 0.02);
-      if (!travel && t === hold) hold = null;
-      render(dt);
+      }
+      const now = jump ? jump.a + (jump.b - jump.a) * smooth(jump.f) : t;
+      speed += ((now - before) / Math.max(dt, 0.001) - speed) * Math.min(1, dt * 14);
+      const [a, b, f, dir] = state();
+      draw(a, b, f, dir);
+      api.current?.frame(a, b, f, dir, dt);
     };
     gsap.ticker.add(tick);
+    measure();
+    draw(0, 1, 0, 1);
 
-    import('../three/stageScene.js')
-      .then(({ createStage }) => {
-        if (!alive) return;
-        api.current = createStage(canvas.current, { small: window.innerWidth <= 820, reduced });
+    stageScene
+      .then(({ createStage }) => alive && createStage(canvas.current, { small: window.innerWidth <= 820, reduced }))
+      .then((made) => {
+        if (!alive) return made && made.dispose();
+        api.current = made;
         api.current.resize(...fit);
+        setThumbs(made.thumbs(FLAVORS.map((_, i) => i + 1)));
       })
       .catch(() => alive && setNo3d(true));
 
-    // Links and dots pour straight to their flavour; the scroll position catches up unseen.
-    const stopY = (i) => st.start + ((i + (i ? LEAD : 0)) / SPAN) * (st.end - st.start);
-    const pinned = () => window.scrollY < st.end - 1;
-    const JUMP = { immediate: true };
-    const go = (i) => {
-      hold = Math.max(0, Math.min(LAST, i));
-      const y = stopY(hold);
-      travel = pinned() || reduced ? null : 'in';
-      if (!travel) return scrollToY(y, JUMP);
-      scrollToY(st.end, {
-        onComplete: () => {
-          if (travel !== 'in') return;
-          travel = null;
-          scrollToY(y, JUMP);
-        }
-      });
+    // Drag or swipe the carousel along; let go and it springs to the nearest flavour, or the next one if flicked.
+    const grab = (x) => {
+      if (jump) {
+        t = target = jump.b;
+        jump = null;
+      }
+      held = { t0: t, x0: x, x, at: performance.now(), vx: 0 };
     };
-    const leave = () => {
-      if (!pinned() || reduced) return;
-      hold = pour ? pour.b : Math.round(t);
-      travel = 'out';
-      scrollToY(st.end, JUMP);
+    const drag = (x) => {
+      if (!held) return false;
+      const now = performance.now();
+      held.vx = (x - held.x) / Math.max(1, now - held.at);
+      held.x = x;
+      held.at = now;
+      const raw = held.t0 - (x - held.x0) / (w * 0.75);
+      t = raw < 0 ? raw * 0.3 : raw > LAST ? LAST + (raw - LAST) * 0.3 : raw; // rubber band past the ends
+      return Math.abs(x - held.x0) > 6;
     };
-    const takeOver = () => (travel = null);
-    window.addEventListener('wheel', takeOver, { passive: true });
-    window.addEventListener('touchmove', takeOver, { passive: true });
-    goTo.current = go;
-    setStage({ go, leave });
+    const drop = () => {
+      if (!held) return false;
+      const fling = -held.vx * 1.6; // px per ms, as stops
+      const moved = Math.abs(held.x - held.x0) > 6;
+      target = clamp(Math.round(clamp(t + fling * 0.5, held.t0 - 1, held.t0 + 1)), 0, LAST);
+      v = fling * 3;
+      held = null;
+      return moved;
+    };
+
+    setStage({ go });
+    ctl.current = { go, grab, drag, drop, at: () => (jump ? jump.b : target) };
+
+    // Trackpads: a sideways two-finger swipe turns the carousel.
+    let wheelLock = 0;
+    const wheel = (e) => {
+      if (Math.abs(e.deltaX) < Math.abs(e.deltaY) * 1.5 || Math.abs(e.deltaX) < 12) return;
+      e.preventDefault();
+      if (performance.now() < wheelLock) return;
+      wheelLock = performance.now() + 520;
+      go(ctl.current.at() + Math.sign(e.deltaX));
+    };
+    const keys = (e) => {
+      if (!/^Arrow(Left|Right)$/.test(e.key) || e.target.closest('input,textarea')) return;
+      const r = stage.current.getBoundingClientRect();
+      if (r.bottom < window.innerHeight * 0.5) return;
+      go(ctl.current.at() + (e.key === 'ArrowRight' ? 1 : -1));
+    };
+    stage.current.addEventListener('wheel', wheel, { passive: false });
+    window.addEventListener('keydown', keys);
 
     const ro = new ResizeObserver(() => {
       setTall(isTall());
@@ -212,57 +227,59 @@ export default function Stage({ reduced }) {
 
     const move = (e) => api.current?.pointer((e.clientX / window.innerWidth) * 2 - 1, 1 - (e.clientY / window.innerHeight) * 2);
     window.addEventListener('pointermove', move, { passive: true });
+    const el = stage.current;
     return () => {
       alive = false;
-      st.kill();
       ro.disconnect();
       gsap.ticker.remove(tick);
+      el.removeEventListener('wheel', wheel);
+      window.removeEventListener('keydown', keys);
       window.removeEventListener('pointermove', move);
-      window.removeEventListener('wheel', takeOver);
-      window.removeEventListener('touchmove', takeOver);
       api.current?.dispose();
       api.current = null;
     };
   }, [reduced, tall]);
 
-  // Drag to spin the cone; on touch, a swipe also changes flavour. Tap: squish.
+  // Tap the cone to squish it; drag anywhere to swipe.
   const press = useRef(null);
   const down = (e) => {
-    if (e.target.closest('a,button')) return;
-    press.current = { x: e.clientX, x0: e.clientX, y0: e.clientY };
-    if (e.pointerType === 'mouse') stage.current.setPointerCapture(e.pointerId);
-    if (api.current) api.current.drag.on = true;
+    if (e.target.closest('a,button') || e.button > 0) return;
+    press.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    ctl.current.grab(e.clientX);
   };
   const move = (e) => {
-    if (!press.current || !api.current?.drag.on) return;
-    api.current.dragBy(e.clientX - press.current.x);
-    press.current.x = e.clientX;
+    if (!press.current) return;
+    if (ctl.current.drag(e.clientX) && e.pointerType === 'mouse' && !stage.current.hasPointerCapture(e.pointerId)) stage.current.setPointerCapture(e.pointerId);
   };
   const up = (e) => {
     const p = press.current;
     press.current = null;
     if (!p) return;
-    if (api.current) api.current.drag.on = false;
-    const dx = e.clientX - p.x0;
-    const dy = e.clientY - p.y0;
-    if (Math.abs(dx) < 6 && Math.abs(dy) < 6) api.current?.poke();
-    else if (e.pointerType !== 'mouse' && Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.2) goTo.current(current + (dx < 0 ? 1 : -1));
+    const moved = ctl.current.drop();
+    if (!moved && Math.abs(e.clientY - p.y) < 6) api.current?.poke();
   };
   const cancel = () => {
     press.current = null;
-    if (api.current) api.current.drag.on = false;
+    ctl.current.drop();
   };
 
   return (
-    <section ref={section} id="top" className="stage-track" style={{ '--steps': SPAN }} aria-label="Jolly Ice creams and its five flavours">
-      <span id="flavours" className="stage-mark" style={{ top: `calc((100% - 100lvh) * ${(1 + LEAD) / SPAN})` }} />
-      <div ref={stage} className="stage" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel}>
+    <section id="top" className="hero" aria-label="Jolly Ice creams and its five flavours">
+      <div
+        ref={stage}
+        className="stage"
+        onPointerDown={down}
+        onPointerMove={move}
+        onPointerUp={up}
+        onPointerCancel={cancel}
+        aria-roledescription="carousel"
+      >
         {STOPS.map((s, i) => {
           const Tag = i === 0 ? 'h1' : 'h2';
           const lines = tall && s.id === 'strawberry' ? ['Straw', 'berry'] : s.lines;
           return (
-            <div key={s.id} ref={(el) => (layers.current[i] = el)} className="flood" style={{ background: s.bg, color: s.word }}>
-              <Tag ref={(el) => (words.current[i] = el)} className="word" aria-label={i === 0 ? 'Jolly Ice creams' : FLAVORS[i - 1].name}>
+            <div key={s.id} ref={(el) => (layers.current[i] = el)} className="flood" style={{ background: s.bg, color: s.word }} aria-hidden={current !== i}>
+              <Tag ref={(el) => (words.current[i] = el)} className={`word${i ? ' word--tone' : ''}`} aria-label={i === 0 ? 'Jolly Ice creams' : FLAVORS[i - 1].name}>
                 {lines.map((line) => (
                   <span key={line} aria-hidden="true">
                     {line}
@@ -276,11 +293,11 @@ export default function Stage({ reduced }) {
         <canvas ref={canvas} className="stage-canvas" aria-hidden="true" />
         {no3d && <Cone flavor={FLAVORS[STOPS[current].flavor]} className="stage-flat" />}
 
-        <div className="stage-copy">
+        <div className="stage-copy" aria-live="polite">
           {STOPS.map((s, i) => {
             const f = FLAVORS[i - 1];
             return (
-              <div key={s.id} ref={(el) => (copies.current[i] = el)} className="copy" style={{ color: s.ink }}>
+              <div key={s.id} ref={(el) => (copies.current[i] = el)} className="copy" style={{ color: s.ink }} aria-hidden={current !== i}>
                 <p className="copy-tag">{f ? f.tagline : 'Ice creams for Bangalore and Salem'}</p>
                 <p className="copy-body">{f ? f.body : 'Five flavours, from the vanilla you grew up with to a guava scoop with a kick of chilli.'}</p>
                 {f && <p className="copy-pair">Best with {f.pairs}.</p>}
@@ -288,6 +305,7 @@ export default function Stage({ reduced }) {
                   <button
                     type="button"
                     className="btn btn--chilli"
+                    tabIndex={current === i ? 0 : -1}
                     onClick={() => {
                       api.current?.chilli();
                       setHeat((n) => n + 1);
@@ -298,10 +316,10 @@ export default function Stage({ reduced }) {
                 )}
                 {!f && (
                   <div className="copy-cta">
-                    <button type="button" className="btn btn--ink" onClick={() => goTo.current(1)}>
+                    <button type="button" className="btn btn--ink" tabIndex={current === i ? 0 : -1} onClick={() => ctl.current.go(1)}>
                       Meet the flavours
                     </button>
-                    <button type="button" className="btn btn--text" onClick={() => scrollToTarget('#build')}>
+                    <button type="button" className="btn btn--text" tabIndex={current === i ? 0 : -1} onClick={() => scrollToTarget('#build')}>
                       Build a cone
                     </button>
                   </div>
@@ -312,14 +330,27 @@ export default function Stage({ reduced }) {
         </div>
 
         <nav ref={picker} className="picker" aria-label="Flavours">
-          {FLAVORS.map((f, i) => (
-            <button key={f.id} type="button" className="picker-item" aria-current={current === i + 1 ? 'true' : undefined} onClick={() => goTo.current(i + 1)}>
-              <span className="picker-dot" style={{ background: f.col }} />
-              <span className="picker-name">{f.name}</span>
-            </button>
-          ))}
+          <p className="picker-now" aria-hidden="true">
+            {current ? `${current} of 5: ${FLAVORS[current - 1].name}` : 'Swipe or tap a flavour'}
+          </p>
+          <div className="picker-row">
+            {FLAVORS.map((f, i) => (
+              <button
+                key={f.id}
+                type="button"
+                className="picker-item"
+                style={{ '--c': STOPS[i + 1].bg }}
+                aria-label={f.name}
+                aria-current={current === i + 1 ? 'true' : undefined}
+                onClick={() => ctl.current.go(i + 1)}
+              >
+                {thumbs[i] ? <img src={thumbs[i]} alt="" /> : <span className="picker-dot" style={{ background: f.col }} />}
+              </button>
+            ))}
+          </div>
         </nav>
       </div>
+      <Drip color={STOPS[current].bg} seed={2} />
     </section>
   );
 }

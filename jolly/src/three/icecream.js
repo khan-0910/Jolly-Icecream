@@ -91,18 +91,28 @@ export function makeScoopGeometry(seed = 1, segU = 200, segV = 130, dripScale = 
   return g;
 }
 
+// Random numbers as a texture: working them out in the shader made some drivers compile it for seconds.
+const N = 32;
+const dice = rng(41);
+const noiseTex = new THREE.Data3DTexture(Uint8Array.from({ length: N ** 3 * 4 }, () => dice() * 256), N, N, N);
+noiseTex.wrapS = noiseTex.wrapT = noiseTex.wrapR = THREE.RepeatWrapping;
+noiseTex.minFilter = noiseTex.magFilter = THREE.LinearFilter;
+noiseTex.needsUpdate = true;
+const NOISE = /* glsl */ `
+uniform highp sampler3D uNoise;
+vec4 rnd(vec3 cell){ return textureLod(uNoise,(cell+.5)/32.,0.); }
+float vn(vec3 p){ vec3 i=floor(p),f=fract(p); return rnd(i+f*f*(3.-2.*f)).x; }
+`;
+
 const GLSL = /* glsl */ `
 varying vec3 vP;
 uniform vec3 uColA, uShadeA, uBitA, uColB, uShadeB, uBitB;
 uniform float uTypeA, uTypeB, uPour, uHeat;
-float h31(vec3 p){ p=fract(p*vec3(.1031,.11369,.13787)); p+=dot(p,p.yzx+19.19); return fract((p.x+p.y)*p.z); }
-float vn(vec3 p){ vec3 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
-  return mix(mix(mix(h31(i),h31(i+vec3(1,0,0)),f.x),mix(h31(i+vec3(0,1,0)),h31(i+vec3(1,1,0)),f.x),f.y),
-             mix(mix(h31(i+vec3(0,0,1)),h31(i+vec3(1,0,1)),f.x),mix(h31(i+vec3(0,1,1)),h31(i+vec3(1,1,1)),f.x),f.y),f.z); }
-float fb(vec3 p){ return vn(p)*.55+vn(p*2.1+3.)*.3+vn(p*4.3+7.)*.15; }
+${NOISE}float fb(vec3 p){ return vn(p)*.55+vn(p*2.1+3.)*.3+vn(p*4.3+7.)*.15; }
 float speck(vec3 p, float size, float keep){ vec3 c=floor(p); vec3 f=fract(p)-.5;
-  vec3 o=(vec3(h31(c),h31(c+17.),h31(c+41.))-.5)*.45;
-  float on=step(h31(c+73.),keep); vec3 q=f-o; q.x*=.8+h31(c+5.)*1.4;
+  vec4 h=rnd(c);
+  vec3 o=(h.xyz-.5)*.45;
+  float on=step(h.w,keep); vec3 q=f-o; q.x*=.8+fract(h.x*7.3)*1.4;
   return on*(1.-smoothstep(size*.75,size,length(q))); }
 vec3 flav(float ty, vec3 col, vec3 shade, vec3 bit, vec3 p){
   vec3 c=mix(shade,col,smoothstep(.25,.62,fb(p*2.6)));
@@ -121,7 +131,7 @@ export function makeScoopMaterial(a, b = a) {
   const u = {
     uColA: { value: C(a.col) }, uShadeA: { value: C(a.shade) }, uBitA: { value: C(a.bit) }, uTypeA: { value: a.type },
     uColB: { value: C(b.col) }, uShadeB: { value: C(b.shade) }, uBitB: { value: C(b.bit) }, uTypeB: { value: b.type },
-    uPour: { value: 0 }, uHeat: { value: 0 }, uMelt: { value: 0 }
+    uNoise: { value: noiseTex }, uPour: { value: 0 }, uHeat: { value: 0 }, uMelt: { value: 0 }
   };
   const m = new THREE.MeshPhysicalMaterial({ roughness: 0.52, clearcoat: 0.28, clearcoatRoughness: 0.4, envMapIntensity: 0.75 });
   m.userData.u = u;
@@ -182,22 +192,20 @@ export function makeCone(segU = 168, segV = 140) {
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.7, side: THREE.DoubleSide, envMapIntensity: 0.7 });
   mat.onBeforeCompile = (s) => {
+    s.uniforms.uNoise = { value: noiseTex };
     s.vertexShader = 'varying vec3 vP;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvP=position;');
     s.fragmentShader = `varying vec3 vP; uniform mat3 normalMatrix;
-      float ch(vec3 p){ return fract(sin(dot(p,vec3(12.99,78.23,37.72)))*43758.5); }
-      float cn(vec3 p){ vec3 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
-        return mix(mix(mix(ch(i),ch(i+vec3(1,0,0)),f.x),mix(ch(i+vec3(0,1,0)),ch(i+vec3(1,1,0)),f.x),f.y),
-                   mix(mix(ch(i+vec3(0,0,1)),ch(i+vec3(1,0,1)),f.x),mix(ch(i+vec3(0,1,1)),ch(i+vec3(1,1,1)),f.x),f.y),f.z); }
+      ${NOISE}
       float triw(float x){ return abs(fract(x)-.5)*2.; }
       float waf(vec3 p){ float v=clamp((p.y+.36)/(-2.79),0.,1.); float a=(atan(p.z,p.x)/6.2831853+1.)*14.; float w=-log(1.06-v)*4.2;
         return max(smoothstep(.45,.95,triw(a+w)),smoothstep(.45,.95,triw(a-w))); }
       ` + s.fragmentShader
       .replace('#include <color_fragment>', `#include <color_fragment>
-        float wr=waf(vP); float wn=cn(vP*9.)*.6+cn(vP*34.)*.4;
+        float wr=waf(vP); float wn=vn(vP*9.)*.6+vn(vP*34.)*.4;
         diffuseColor.rgb=mix(vec3(.40,.155,.03),vec3(.90,.52,.17),.2+.8*wr)*(.82+.36*wn);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         { float e=.006; float h0=wr*.05+wn*.01;
-          #define HG(o) (waf(vP+o)*.05+(cn((vP+o)*9.)*.6+cn((vP+o)*34.)*.4)*.01)
+          #define HG(o) (waf(vP+o)*.05+(vn((vP+o)*9.)*.6+vn((vP+o)*34.)*.4)*.01)
           vec3 g=vec3(HG(vec3(e,0,0))-h0,HG(vec3(0,e,0))-h0,HG(vec3(0,0,e))-h0)/e;
           vec3 gv=normalMatrix*g; gv-=normal*dot(gv,normal);
           normal=normalize(normal-gv*.9); }`);
@@ -262,6 +270,7 @@ export function makeInclusions(id, seed = 5) {
 /* ---------- Renderer and light rig shared by both scenes ---------- */
 export function makeRenderer(canvas, small) {
   const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
+  renderer.debug.checkShaderErrors = import.meta.env.DEV; // the check waits for every shader in turn
   renderer.toneMapping = THREE.NeutralToneMapping;
   renderer.toneMappingExposure = 1.05;
   renderer.shadowMap.enabled = true;

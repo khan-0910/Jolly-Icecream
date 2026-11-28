@@ -237,7 +237,10 @@ const SPOTS = [
   { x: -0.93, y: -0.1, z: 1.6, s: 0.4, k: 1 },
   { x: 0.95, y: 0.06, z: 1.2, s: 0.4, k: 0 },
   { x: -0.2, y: 0.72, z: -1.6, s: 0.26, k: 0 },
-  { x: 0.28, y: 0.74, z: -1.2, s: 0.24, k: 1 }
+  { x: 0.28, y: 0.74, z: -1.2, s: 0.24, k: 1 },
+  // two big ones close to the camera, for depth
+  { x: 0.86, y: -0.58, z: 2.6, s: 0.5, k: 0 },
+  { x: -1.02, y: 0.3, z: 2.2, s: 0.42, k: 1 }
 ];
 
 export function makeFloaters(id) {
@@ -252,7 +255,7 @@ export function makeFloaters(id) {
     group.add(o);
   });
   // vin: 0..1 arriving from below. out: 0..1 thrown upward.
-  group.userData.place = (vin, out, time, hw, hh, small, mx, my, floor) => {
+  group.userData.place = (vin, out, time, hw, hh, small, mx, my, floor, from = 0, to = 0) => {
     group.visible = vin > 0.001 && out < 0.999;
     if (!group.visible) return;
     group.children.forEach((o, i) => {
@@ -265,8 +268,9 @@ export function makeFloaters(id) {
       const low = small || sp.x < -0.5 ? floor + size * 1.3 : sp.x < -0.25 ? floor + size * 0.2 : -hh;
       const py = Math.max((small ? sp.y * 0.62 + 0.12 : sp.y) * hh, low);
       o.position.set(
-        sp.x * (small ? 0.92 : 1) * hw + mx * 0.14 * near,
-        py + Math.sin(time * sp1 * 2 + ph) * 0.07 - (1 - e) * (hh * 2.1 + i * 0.3) + out * out * (hh * 2.4 + (i % 3) * 0.6) + my * 0.1 * near,
+        // from: 0 rises from below (the first visit), otherwise sweeps in from that side; out leaves the other way
+        sp.x * (small ? 0.92 : 1) * hw + mx * 0.14 * near + from * (1 - e) * (hw * 1.7 + i * 0.22) - to * out * out * (hw * 2.3 + (i % 3) * 0.5),
+        py + Math.sin(time * sp1 * 1.6 + ph) * 0.12 - (from ? Math.sin(i * 1.9) * (1 - e) * 0.7 : (1 - e) * (hh * 2.1 + i * 0.3)) + out * Math.sin(i * 2.3) * 0.8 + my * 0.1 * near,
         sp.z
       );
       o.rotation.set(rot[0] + Math.sin(time * sp1 + ph) * 0.3 + (1 - e) * 4, rot[1] + Math.sin(time * sp1 * 0.8 + ph * 2) * 0.4 + out * 2, rot[2] + Math.sin(time * sp1 * 0.6 + ph) * 0.25 + out * 3 * dir);

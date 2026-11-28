@@ -3,7 +3,7 @@ import { FLAVORS } from '../flavors.js';
 import { makeRenderer, makeScoopGeometry, makeScoopMaterial, makeCone, makeInclusions } from './icecream.js';
 
 // A cone you can stack. Each scoop is the child of the one below, so the tower bends like a real one.
-export function createTower(canvas, { small, reduced }) {
+export async function createTower(canvas, { small, reduced }) {
   const { renderer, scene, camera, resize } = makeRenderer(canvas, small);
   const root = new THREE.Group();
   scene.add(root);
@@ -33,8 +33,8 @@ export function createTower(canvas, { small, reduced }) {
     o.frustumCulled = false;
     o.castShadow = o.receiveShadow = true;
   });
+  await renderer.compileAsync(scene, camera);
   renderer.render(scene, camera);
-  renderer.getContext().readPixels(0, 0, 1, 1, 6408, 5121, new Uint8Array(4)); // wait for the GPU to finish
   warm.removeFromParent();
 
   return {
